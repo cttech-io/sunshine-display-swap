@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically ensure the GNOME session has an enabled output
+PartOf=graphical-session.target
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

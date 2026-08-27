@@ -1,0 +1,42 @@
+#!/bin/sh
+# On Moonlight disconnect: switch back to desk mode, then restart Sunshine.
+#
+# Why restart Sunshine -- a Moonlight *disconnect* is not an app *quit*.
+# Sunshine keeps the app session alive so you can resume, which breaks the
+# layout swap in both directions:
+#
+#   - undo never runs on disconnect (prep-cmd undo only fires when the app is
+#     actually terminated), so the desk monitor stays off after a network drop.
+#
+#   - do never runs on reconnect, because reconnecting resumes that live
+#     session instead of relaunching the app.
+#
+# The second one cannot be fixed from this watcher. Sunshine binds capture to a
+# connector *before* it logs CLIENT CONNECTED, so by the time we see the event
+# the streaming output needed to already be enabled. Reacting to CLIENT CONNECTED is
+# structurally too late, and switching afterwards would yank the connector out
+# from under a live capture.
+#
+# Restarting instead clears the stale session, so every connect is a fresh one
+# and global_prep_cmd runs "do" before capture binds. Pairing survives a restart
+# (it lives in sunshine_state.json) and the ~7 s of downtime lands while nobody
+# is connected. The cost is that reconnecting within those ~7 s fails and needs
+# a retry.
+#
+# "-n 0" matters: without it journalctl replays history and we would fire on a
+# disconnect from a previous boot. journalctl follows the *unit*, so this
+# watcher keeps working across the restart it triggers.
+
+set -eu
+
+UNIT="${SUNSHINE_UNIT:-app-dev.lizardbyte.app.Sunshine.service}"
+
+journalctl --user -u "$UNIT" -f -n 0 --no-pager |
+while IFS= read -r line; do
+    case "$line" in
+        *"CLIENT DISCONNECTED"*)
+            "${SUNSHINE_DISPLAY_BIN:-$HOME/.local/bin/sunshine-display}" undo || true
+            systemctl --user restart "$UNIT" || true
+            ;;
+    esac
+done

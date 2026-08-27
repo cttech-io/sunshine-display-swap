@@ -1,0 +1,214 @@
+#!/usr/bin/env python
+"""Swap the GNOME/mutter monitor layout between desk use and Moonlight streaming.
+
+  sunshine-display do      -> stream mode:  STREAM_CONNECTOR only
+  sunshine-display undo    -> desktop mode: DESKTOP_CONNECTOR only
+  sunshine-display show    -> current layout and which mode it matches
+  sunshine-display ensure  -> safety net: enable something if nothing is enabled
+
+Exactly one output is ever enabled. Disabling the idle one is the point: an
+enabled-but-unused output still attracts windows, notifications and new-window
+placement.
+
+Config: ~/.config/sunshine-display/config (see config.example).
+"""
+
+import os
+import sys
+import time
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+CONFIG_PATH = os.path.expanduser(
+    os.environ.get("SUNSHINE_DISPLAY_CONFIG", "~/.config/sunshine-display/config"))
+
+# mutter's MetaMonitorsConfigMethod. VERIFY=0, TEMPORARY=1, PERSISTENT=2.
+#
+# Use TEMPORARY. PERSISTENT is the flow GNOME Settings' "Apply" button uses: it
+# writes ~/.config/monitors.xml *and* makes gnome-shell put up the "Keep these
+# display settings?" dialog with a ~20 s revert timer. Nobody is at the keyboard
+# when this runs, so that dialog times out and undoes the change.
+#
+# TEMPORARY applies immediately with no dialog and no revert timer; it just
+# doesn't persist to monitors.xml -- which is what we want anyway, since neither
+# of these layouts should become the boot default.
+METHOD = 1
+
+DEFAULTS = {
+    "STREAM_CONNECTOR": "",
+    "STREAM_MODE": "",
+    "DESKTOP_CONNECTOR": "",
+    "DESKTOP_MODE": "",
+}
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    try:
+        with open(CONFIG_PATH) as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                if key in cfg:
+                    cfg[key] = value.strip().strip('"').strip("'")
+    except OSError:
+        sys.exit("cannot read %s -- copy config.example there and edit it" % CONFIG_PATH)
+
+    for key in ("STREAM_CONNECTOR", "DESKTOP_CONNECTOR"):
+        if not cfg[key]:
+            sys.exit("%s is not set in %s" % (key, CONFIG_PATH))
+    return cfg
+
+
+def bus():
+    if "DBUS_SESSION_BUS_ADDRESS" not in os.environ:
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/run/user/%d/bus" % os.getuid()
+    return Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+def get_state(conn, cfg):
+    res = conn.call_sync(
+        "org.gnome.Mutter.DisplayConfig",
+        "/org/gnome/Mutter/DisplayConfig",
+        "org.gnome.Mutter.DisplayConfig",
+        "GetCurrentState",
+        None, None, Gio.DBusCallFlags.NONE, -1, None)
+    serial, monitors, logical, _props = res.unpack()
+
+    forced_modes = {
+        cfg["STREAM_CONNECTOR"]: cfg["STREAM_MODE"],
+        cfg["DESKTOP_CONNECTOR"]: cfg["DESKTOP_MODE"],
+    }
+
+    mons = {}
+    for (connector, _vendor, _product, _serial), modes, _mprops in monitors:
+        ids = [m[0] for m in modes]
+        current = preferred = None
+        for mode_id, _w, _h, _rate, _ps, _ss, modeprops in modes:
+            if modeprops.get("is-current"):
+                current = mode_id
+            if modeprops.get("is-preferred"):
+                preferred = mode_id
+
+        # A *disabled* output reports no is-current mode, so without an explicit
+        # override we fall back to is-preferred -- which for many dummy plugs is
+        # 60Hz even when they advertise more. Exact match first, then prefix, so
+        # "1920x1080@120" picks 1920x1080@120.000 and not @119.880.
+        want = forced_modes.get(connector) or ""
+        forced = None
+        if want:
+            forced = next((i for i in ids if i == want), None) \
+                or next((i for i in ids if i.startswith(want)), None)
+
+        mons[connector] = forced or current or preferred or (ids[0] if ids else None)
+
+    enabled = [m[0] for lm in logical for m in lm[5]]
+    return serial, mons, enabled
+
+
+def apply_single(conn, serial, connector, mode):
+    logical = GLib.Variant(
+        "a(iiduba(ssa{sv}))",
+        [(0, 0, 1.0, 0, True, [(connector, mode, {})])])
+    args = GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, METHOD, logical, {}))
+    conn.call_sync(
+        "org.gnome.Mutter.DisplayConfig",
+        "/org/gnome/Mutter/DisplayConfig",
+        "org.gnome.Mutter.DisplayConfig",
+        "ApplyMonitorsConfig",
+        args, None, Gio.DBusCallFlags.NONE, -1, None)
+
+
+def switch(conn, cfg, want, other):
+    """Enable `want` alone, falling back to `other` rather than blanking."""
+    serial, mons, enabled = get_state(conn, cfg)
+
+    target = want if want in mons else other
+    if target not in mons:
+        sys.exit("neither %s nor %s is connected - refusing to apply a layout "
+                 "with no outputs" % (want, other))
+    if target != want:
+        # Never leave the session with zero outputs. A DisplayPort monitor can
+        # report disconnected when powered off, so this is a normal state.
+        sys.stderr.write("%s not connected; keeping %s enabled\n" % (want, target))
+
+    if enabled == [target]:
+        return  # already there
+    apply_single(conn, serial, target, mons[target])
+
+
+def cmd_ensure(conn, cfg):
+    """Safety net: never leave the session with zero enabled outputs.
+
+    Desk mode disables the streaming output, so the session rides on the desktop
+    one alone. If that ever drops its link while idle, mutter can be left with
+    nothing enabled and remote access is stranded with no way back in.
+
+    Deliberately only acts when *nothing* is enabled. It must never switch modes
+    on its own, or it would yank the connector out from under a live stream.
+    """
+    serial, mons, enabled = get_state(conn, cfg)
+    if enabled:
+        return
+    for candidate in (cfg["STREAM_CONNECTOR"], cfg["DESKTOP_CONNECTOR"]):
+        if candidate in mons:
+            sys.stderr.write("no outputs enabled; bringing up %s\n" % candidate)
+            apply_single(conn, serial, candidate, mons[candidate])
+            return
+    sys.exit("no connected outputs at all - nothing to enable")
+
+
+def cmd_show(conn, cfg):
+    _serial, mons, enabled = get_state(conn, cfg)
+    if enabled == [cfg["STREAM_CONNECTOR"]]:
+        mode = "stream"
+    elif enabled == [cfg["DESKTOP_CONNECTOR"]]:
+        mode = "desktop"
+    else:
+        mode = "neither"
+    print("mode: %s" % mode)
+    for connector, m in sorted(mons.items()):
+        role = ""
+        if connector == cfg["STREAM_CONNECTOR"]:
+            role = "  (stream)"
+        elif connector == cfg["DESKTOP_CONNECTOR"]:
+            role = "  (desktop)"
+        print("  %-10s connected  %-22s %s%s"
+              % (connector, m, "ENABLED" if connector in enabled else "disabled", role))
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) > 1 else "show"
+    if action not in ("do", "undo", "show", "ensure"):
+        sys.exit("usage: sunshine-display {do|undo|show|ensure}")
+
+    cfg = load_config()
+
+    # mutter can still be settling right after login / a hotplug.
+    last = None
+    for _attempt in range(10):
+        try:
+            conn = bus()
+            if action == "do":
+                switch(conn, cfg, cfg["STREAM_CONNECTOR"], cfg["DESKTOP_CONNECTOR"])
+            elif action == "undo":
+                switch(conn, cfg, cfg["DESKTOP_CONNECTOR"], cfg["STREAM_CONNECTOR"])
+            elif action == "ensure":
+                cmd_ensure(conn, cfg)
+            else:
+                cmd_show(conn, cfg)
+            return
+        except GLib.Error as err:
+            last = err
+            time.sleep(1)
+    sys.exit("sunshine-display %s failed: %s" % (action, last))
+
+
+if __name__ == "__main__":
+    main()

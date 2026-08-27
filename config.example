@@ -1,0 +1,21 @@
+# Connector names as mutter's DisplayConfig D-Bus API reports them.
+#
+# ⚠️ These differ from the DRM sysfs names. A dummy plug is "HDMI-A-1" in
+# /sys/class/drm but "HDMI-1" over D-Bus. Use the D-Bus name; list them with:
+#     sunshine-display show
+
+# Output used while streaming -- typically a dummy plug / headless adapter.
+STREAM_CONNECTOR=HDMI-1
+
+# Force a specific mode for it, matched against mutter's mode ids
+# ("WIDTHxHEIGHT@RATE"). A prefix is enough: "1920x1080@120" picks
+# 1920x1080@120.000 over the near-miss 1920x1080@119.880.
+#
+# Worth setting: a *disabled* output reports no current mode, so on re-enable
+# this falls back to the EDID's preferred mode -- and many dummy plugs prefer
+# 60Hz even when they advertise 120. Leave empty to accept the preferred mode.
+STREAM_MODE=1920x1080@120
+
+# Output used at the desk.
+DESKTOP_CONNECTOR=DP-1
+DESKTOP_MODE=

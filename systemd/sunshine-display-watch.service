@@ -1,0 +1,18 @@
+[Unit]
+Description=Restore the monitor layout when a Moonlight client disconnects
+PartOf=graphical-session.target
+
+# NOTE: deliberately NO "After=app-dev.lizardbyte.app.Sunshine.service".
+# Sunshine is itself WantedBy/After graphical-session.target, so ordering after
+# it creates a cycle that systemd breaks by silently DELETING this unit's start
+# job -- the watcher then never runs after a boot. It does not need the
+# ordering anyway: `journalctl -f` follows the unit whether or not it is up.
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/sunshine-display-watch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

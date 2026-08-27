@@ -1,0 +1,20 @@
+[Unit]
+Description=Put the displays in desk mode at session start
+PartOf=graphical-session.target
+
+# NOTE: deliberately NO "After=app-dev.lizardbyte.app.Sunshine.service" -- that
+# creates an ordering cycle via graphical-session.target and systemd silently
+# deletes this unit's start job. See sunshine-display-watch.service.
+#
+# This is the authoritative boot state, not ~/.config/monitors.xml. mutter
+# matches monitors.xml modes on refresh rate within a tight tolerance, and a
+# hand-written rate that is slightly off (143.998 vs the real 144.0001678) makes
+# it discard the whole config and enable everything instead. The XML is kept
+# correct to avoid a visible flash, but this unit is what guarantees the state.
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/sunshine-display undo
+
+[Install]
+WantedBy=graphical-session.target

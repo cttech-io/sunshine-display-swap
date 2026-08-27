@@ -1,0 +1,7 @@
+[Unit]
+Description=Ensure the GNOME session always has at least one enabled output
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/sunshine-display ensure
