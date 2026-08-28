@@ -10,6 +10,11 @@ Exactly one output is ever enabled. Disabling the idle one is the point: an
 enabled-but-unused output still attracts windows, notifications and new-window
 placement.
 
+`do` matches the streaming connector's mode to the connecting Moonlight
+client's requested resolution/fps (from Sunshine's SUNSHINE_CLIENT_WIDTH/
+HEIGHT/FPS environment variables) when the connector has a mode for it,
+falling back to STREAM_MODE from config otherwise.
+
 Config: ~/.config/sunshine-display/config (see config.example).
 """
 
@@ -72,6 +77,26 @@ def bus():
     return Gio.bus_get_sync(Gio.BusType.SESSION, None)
 
 
+def client_request():
+    """The connecting Moonlight client's requested resolution/fps, if any.
+
+    Sunshine sets SUNSHINE_CLIENT_WIDTH/HEIGHT/FPS as real environment
+    variables around global_prep_cmd invocations (confirmed in the installed
+    binary's own strings, this isn't Windows-only). Returns None when they're
+    absent or nonsensical -- e.g. when this script is run by hand, or by the
+    guard timer, neither of which has Sunshine's environment.
+    """
+    try:
+        w = int(os.environ["SUNSHINE_CLIENT_WIDTH"])
+        h = int(os.environ["SUNSHINE_CLIENT_HEIGHT"])
+        fps = float(os.environ["SUNSHINE_CLIENT_FPS"])
+    except (KeyError, ValueError):
+        return None
+    if w <= 0 or h <= 0 or fps <= 0:
+        return None
+    return w, h, fps
+
+
 def get_state(conn, cfg):
     res = conn.call_sync(
         "org.gnome.Mutter.DisplayConfig",
@@ -86,6 +111,10 @@ def get_state(conn, cfg):
         cfg["DESKTOP_CONNECTOR"]: cfg["DESKTOP_MODE"],
     }
 
+    # Only the streaming connector should ever match against the client's
+    # request -- the desktop connector's mode is never client-driven.
+    req = client_request()
+
     mons = {}
     for (connector, _vendor, _product, _serial), modes, _mprops in monitors:
         ids = [m[0] for m in modes]
@@ -96,15 +125,28 @@ def get_state(conn, cfg):
             if modeprops.get("is-preferred"):
                 preferred = mode_id
 
-        # A *disabled* output reports no is-current mode, so without an explicit
-        # override we fall back to is-preferred -- which for many dummy plugs is
-        # 60Hz even when they advertise more. Exact match first, then prefix, so
-        # "1920x1080@120" picks 1920x1080@120.000 and not @119.880.
-        want = forced_modes.get(connector) or ""
         forced = None
-        if want:
-            forced = next((i for i in ids if i == want), None) \
-                or next((i for i in ids if i.startswith(want)), None)
+        if req is not None and connector == cfg["STREAM_CONNECTOR"]:
+            req_w, req_h, req_fps = req
+            candidates = [(mode_id, rate) for mode_id, w, h, rate, _ps, _ss, _mp in modes
+                          if w == req_w and h == req_h]
+            if candidates:
+                # Same resolution can list several near-identical refresh rates
+                # (120.000 vs 119.880 vs ...) -- pick whichever is numerically
+                # closest to what the client asked for.
+                forced = min(candidates, key=lambda c: abs(c[1] - req_fps))[0]
+
+        if forced is None:
+            # A *disabled* output reports no is-current mode, so without an
+            # explicit override we fall back to is-preferred -- which for many
+            # dummy plugs is 60Hz even when they advertise more. Exact match
+            # first, then prefix, so "1920x1080@120" picks 1920x1080@120.000
+            # and not @119.880. Also the fallback when the client's requested
+            # resolution isn't one of this connector's modes at all.
+            want = forced_modes.get(connector) or ""
+            if want:
+                forced = next((i for i in ids if i == want), None) \
+                    or next((i for i in ids if i.startswith(want)), None)
 
         mons[connector] = forced or current or preferred or (ids[0] if ids else None)
 

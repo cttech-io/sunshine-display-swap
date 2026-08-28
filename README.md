@@ -62,6 +62,29 @@ global_prep_cmd = [{"do":"/home/YOU/.local/bin/sunshine-display do","undo":"/hom
 | `sunshine-display-boot.service` | desk mode at session start (authoritative boot state) |
 | `sunshine-display-guard.timer` | every 30 s, enables an output if *none* are enabled |
 
+## Matching the client's resolution and refresh rate
+
+Sunshine has this **built in on Windows** via the Display Device Configuration
+API. There's no Linux equivalent, but Sunshine still sets
+`SUNSHINE_CLIENT_WIDTH`, `SUNSHINE_CLIENT_HEIGHT` and `SUNSHINE_CLIENT_FPS` as
+real environment variables around `global_prep_cmd` on every platform — so
+`do` reads them and looks for a same-resolution mode on `STREAM_CONNECTOR`
+with the closest refresh rate, before falling back to `STREAM_MODE`.
+
+This only helps if the dummy plug's EDID actually advertises more than one
+mode — check with `sudo modetest -M <driver> -c` (not `edid-decode`, which
+shows what the EDID *advertises*, not what the kernel actually turned into a
+selectable mode). Many dummy plugs are cheap enough to expose a decent EDID
+with several CTA/DMT timings baked in, which the kernel then exposes as real
+modes with no dummy-plug-specific config needed.
+
+Fallback to `STREAM_MODE` happens whenever the match isn't clean: the script
+is run by hand (no Sunshine environment), or the client asked for a
+resolution the connector has no mode for at all. A refresh-rate mismatch at a
+resolution that *does* exist never falls back — it just picks the closest
+available rate, since a slightly-off refresh rate beats forcing a different
+resolution the client didn't ask for.
+
 ## Four things that will bite you
 
 Each of these cost real debugging time. They're the reason this repo exists.
