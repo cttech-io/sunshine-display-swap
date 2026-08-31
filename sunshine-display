@@ -42,6 +42,17 @@ CONFIG_PATH = os.path.expanduser(
 # of these layouts should become the boot default.
 METHOD = 1
 
+# Exit status for a `do`/`undo` that did not change the layout -- either it was
+# already in the target state, or the wanted connector is not plugged in so the
+# other one was kept.
+#
+# ONLY returned when --status is passed. Bare `do`/`undo` always exit 0 on
+# success, because they are also Sunshine's global_prep_cmd and Sunshine treats
+# a non-zero prep command as a failed session -- a "nothing to do" exit code
+# there would refuse the stream. sunshine-display-watch passes --status to tell
+# "swapped" from "no-op" without parsing stderr.
+NO_CHANGE = 2
+
 DEFAULTS = {
     "STREAM_CONNECTOR": "",
     "STREAM_MODE": "",
@@ -168,7 +179,12 @@ def apply_single(conn, serial, connector, mode):
 
 
 def switch(conn, cfg, want, other):
-    """Enable `want` alone, falling back to `other` rather than blanking."""
+    """Enable `want` alone, falling back to `other` rather than blanking.
+
+    Returns True if the layout was actually changed, False if this was a no-op
+    (already in the target state, or `want` is not connected so we kept `other`).
+    Callers use that to skip work that only makes sense after a real swap.
+    """
     serial, mons, enabled = get_state(conn, cfg)
 
     target = want if want in mons else other
@@ -181,8 +197,9 @@ def switch(conn, cfg, want, other):
         sys.stderr.write("%s not connected; keeping %s enabled\n" % (want, target))
 
     if enabled == [target]:
-        return  # already there
+        return False  # already there
     apply_single(conn, serial, target, mons[target])
+    return target == want
 
 
 def cmd_ensure(conn, cfg):
@@ -226,9 +243,13 @@ def cmd_show(conn, cfg):
 
 
 def main():
-    action = sys.argv[1] if len(sys.argv) > 1 else "show"
+    """Exit 0 on success; NO_CHANGE for a no-op do/undo only under --status."""
+    args = [a for a in sys.argv[1:] if a != "--status"]
+    report_no_change = "--status" in sys.argv[1:]
+
+    action = args[0] if args else "show"
     if action not in ("do", "undo", "show", "ensure"):
-        sys.exit("usage: sunshine-display {do|undo|show|ensure}")
+        sys.exit("usage: sunshine-display [--status] {do|undo|show|ensure}")
 
     cfg = load_config()
 
@@ -238,14 +259,18 @@ def main():
         try:
             conn = bus()
             if action == "do":
-                switch(conn, cfg, cfg["STREAM_CONNECTOR"], cfg["DESKTOP_CONNECTOR"])
+                changed = switch(conn, cfg, cfg["STREAM_CONNECTOR"],
+                                 cfg["DESKTOP_CONNECTOR"])
             elif action == "undo":
-                switch(conn, cfg, cfg["DESKTOP_CONNECTOR"], cfg["STREAM_CONNECTOR"])
+                changed = switch(conn, cfg, cfg["DESKTOP_CONNECTOR"],
+                                 cfg["STREAM_CONNECTOR"])
             elif action == "ensure":
                 cmd_ensure(conn, cfg)
+                changed = True
             else:
                 cmd_show(conn, cfg)
-            return
+                changed = True
+            return 0 if (changed or not report_no_change) else NO_CHANGE
         except GLib.Error as err:
             last = err
             time.sleep(1)
@@ -253,4 +278,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,7 +1,8 @@
 #!/bin/sh
-# On Moonlight disconnect: switch back to desk mode, then restart Sunshine.
+# On Moonlight disconnect: switch back to desk mode, and restart Sunshine only
+# when that restart would actually buy something.
 #
-# Why restart Sunshine -- a Moonlight *disconnect* is not an app *quit*.
+# Why restart Sunshine at all -- a Moonlight *disconnect* is not an app *quit*.
 # Sunshine keeps the app session alive so you can resume, which breaks the
 # layout swap in both directions:
 #
@@ -17,25 +18,96 @@
 # structurally too late, and switching afterwards would yank the connector out
 # from under a live capture.
 #
-# Restarting instead clears the stale session, so every connect is a fresh one
-# and global_prep_cmd runs "do" before capture binds. Pairing survives a restart
-# (it lives in sunshine_state.json) and the ~7 s of downtime lands while nobody
-# is connected. The cost is that reconnecting within those ~7 s fails and needs
-# a retry.
+# Restarting clears the stale session, so every connect is a fresh one and
+# global_prep_cmd runs "do" before capture binds. Pairing survives a restart
+# (it lives in sunshine_state.json).
+#
+# ---------------------------------------------------------------------------
+# But the restart is destructive, and unconditionally doing it was wrong.
+#
+# Sunshine launches the streamed app as its own child, so everything Sunshine
+# started -- Steam, and the game under it -- lives in the *service's cgroup*.
+# `systemctl restart` tears that cgroup down. A restart on every disconnect
+# therefore kills the running game, losing unsaved progress, every time the
+# network so much as hiccups. Observed 2026-08-31: an AP roam dropped the
+# stream mid-session and the watcher then killed Steam and the game with it.
+#
+# It was also frequently pointless. The restart exists solely to re-arm the
+# display swap for the next connect. When the desktop monitor is switched off
+# or unplugged its connector reads as disconnected, `undo` has nothing to swap
+# to and is a no-op -- and the restart then costs a game and ~10 s of downtime
+# to accomplish nothing at all.
+#
+# So restart only when BOTH hold:
+#
+#   1. `undo` actually changed the layout (exit 0, not NO_CHANGE=2). If it was
+#      a no-op there is no swap to re-arm and nothing to gain.
+#
+#   2. Nothing is running under Sunshine. If the cgroup holds anything besides
+#      sunshine itself, an app session is still live and restarting would kill
+#      it. Leaving it alone also means a reconnect *resumes* that session,
+#      which is the behaviour you want when a drop interrupted a game.
+#
+# The trade-off when we skip: the next connect resumes the old session, so
+# global_prep_cmd "do" does not re-run and the stream stays on whatever output
+# is currently enabled. That is strictly better than killing the game, and in
+# the single-output case there is no other output for it to be wrong about.
 #
 # "-n 0" matters: without it journalctl replays history and we would fire on a
 # disconnect from a previous boot. journalctl follows the *unit*, so this
-# watcher keeps working across the restart it triggers.
+# watcher keeps working across any restart it triggers.
 
 set -eu
 
 UNIT="${SUNSHINE_UNIT:-app-dev.lizardbyte.app.Sunshine.service}"
+DISPLAY_BIN="${SUNSHINE_DISPLAY_BIN:-$HOME/.local/bin/sunshine-display}"
+
+# Exit status from `sunshine-display --status` meaning "layout already as
+# requested". Only --status reports it: bare do/undo must keep exiting 0
+# because Sunshine runs them as global_prep_cmd and fails a session whose prep
+# command returns non-zero.
+NO_CHANGE=2
+
+log() { echo "$*" >&2; }
+
+# Number of processes in the unit's cgroup. Sunshine alone is 1; anything more
+# means it has launched an app (Steam, a game, ...). Threads are not counted --
+# cgroup.procs lists processes, unlike TasksCurrent.
+sunshine_proc_count() {
+    cg=$(systemctl --user show "$UNIT" -p ControlGroup --value 2>/dev/null) || return 1
+    [ -n "$cg" ] || return 1
+    procs="/sys/fs/cgroup${cg}/cgroup.procs"
+    [ -r "$procs" ] || return 1
+    wc -l < "$procs"
+}
 
 journalctl --user -u "$UNIT" -f -n 0 --no-pager |
 while IFS= read -r line; do
     case "$line" in
         *"CLIENT DISCONNECTED"*)
-            "${SUNSHINE_DISPLAY_BIN:-$HOME/.local/bin/sunshine-display}" undo || true
+            swapped=1
+            "$DISPLAY_BIN" --status undo || {
+                status=$?
+                [ "$status" -eq "$NO_CHANGE" ] || log "sunshine-display undo failed ($status)"
+                swapped=0
+            }
+
+            if [ "$swapped" -eq 0 ]; then
+                log "no layout change on undo; leaving Sunshine alone"
+                continue
+            fi
+
+            if ! count=$(sunshine_proc_count); then
+                log "cannot read Sunshine's cgroup; leaving it alone"
+                continue
+            fi
+
+            if [ "$count" -gt 1 ]; then
+                log "app still running under Sunshine ($((count - 1)) procs); not restarting"
+                continue
+            fi
+
+            log "layout restored and no app running; restarting Sunshine"
             systemctl --user restart "$UNIT" || true
             ;;
     esac
