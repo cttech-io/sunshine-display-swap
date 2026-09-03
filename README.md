@@ -82,45 +82,6 @@ This only helps if the dummy plug's EDID gives the kernel more than one mode —
 
 It falls back to `STREAM_MODE` when the match isn't clean: run by hand with no Sunshine environment, or the client asked for a resolution the connector has no mode for. A refresh-rate mismatch at a resolution that *does* exist never falls back — it picks the closest rate, since a slightly-off refresh beats forcing the wrong resolution.
 
-## Four things that will bite you
-
-Each of these cost real debugging time. They're the reason this repo exists.
-
-### 1. `PERSISTENT` applies raise a dialog that silently reverts them
-
-`ApplyMonitorsConfig` takes a method: `VERIFY=0`, `TEMPORARY=1`, `PERSISTENT=2`. **Use `TEMPORARY`.**
-
-`PERSISTENT` is what GNOME Settings' Apply button uses: it writes `~/.config/monitors.xml` *and* makes gnome-shell put up **"Keep these display settings?"** with a ~20 s revert timer. Nobody is at the keyboard when this runs, so it times out and **undoes your change**. Modern mutter has no `ConfirmConfiguration` method (checked on GNOME 50) — the confirm UI lives in gnome-shell, so nothing can dismiss it programmatically.
-
-### 2. A stale `monitors.xml` silently overrides you at boot
-
-If you ever applied with `PERSISTENT` while testing, mutter will faithfully restore that layout on **every** boot. Dark monitor after a reboot? Check this file first.
-
-Related: mutter matches modes in that file on refresh rate within a **tight tolerance**. A hand-written `<rate>143.998</rate>` against a real `144.0001678466797` makes it discard the whole config and enable everything instead. Hence `sunshine-display-boot.service`, not the XML, as the source of truth.
-
-### 3. Re-enabling a disabled output picks the *preferred* mode
-
-A disabled output reports no `is-current` mode, so on re-enable it falls back to `is-preferred` — and many dummy plugs prefer **1920x1080@60** even when they advertise 120. Set `STREAM_MODE`.
-
-`STREAM_MODE` is matched exactly first, then as a prefix, so `1920x1080@120` is enough to pick `1920x1080@120.000`. Just make it specific enough to be unambiguous: alongside that mode you'll often find `@119.930`, `@119.880` and `@119.877`, and a bare `1920x1080` could land on any of them.
-
-### 4. 🛑 The systemd ordering-cycle trap
-
-**Do not put `After=<sunshine unit>` on a unit that is also `WantedBy=graphical-session.target`.** Sunshine is itself ordered against that target, so it forms a cycle — and systemd resolves it by **silently deleting your unit's start job**:
-
-```
-Found ordering cycle: sunshine-display-watch.service/start after
-  app-dev.lizardbyte.app.Sunshine.service/start after graphical-session.target/start
-  - after sunshine-display-watch.service
-Job sunshine-display-watch.service/start deleted to break ordering cycle
-```
-
-The watcher then works perfectly by hand and **never runs after a boot** — dead on exactly the unattended path it exists for. The ordering isn't needed anyway: `journalctl -f` follows a *unit*, running or not. Check after any unit change:
-
-```bash
-journalctl --user -b | grep -i "ordering cycle"
-```
-
 ## Capture backend
 
 Set `capture = kms`. The default `automatic` means "first backend that works", and when KMS init fails it **silently falls back to `portalgrab`** — which behaves differently around session locking and is much harder to diagnose. Pinning it makes a capture fault fail loudly.
@@ -145,6 +106,8 @@ Info: Starting main loop
 Tested on **exactly one machine**: CachyOS (Arch), GNOME Shell 50 on Wayland, AMD RX 9060 XT on `amdgpu`, one DisplayPort monitor plus one HDMI dummy plug, Sunshine 2026.516.143833.
 
 It deliberately handles **two** named outputs, because that's what's been tested — it is not a general N-monitor layout manager. The findings above should generalise; the code makes no promises beyond that setup.
+
+If you're hacking on this, porting it, or debugging a layout that won't stick, [`doc/gotchas.md`](doc/gotchas.md) collects the four mutter and systemd traps that cost the most time here.
 
 Issues and PRs welcome, especially reports from other GPUs and GNOME versions.
 
