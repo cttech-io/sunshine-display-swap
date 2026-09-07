@@ -127,6 +127,7 @@ def get_state(conn, cfg):
     req = client_request()
 
     mons = {}
+    current_modes = {}
     for (connector, _vendor, _product, _serial), modes, _mprops in monitors:
         ids = [m[0] for m in modes]
         current = preferred = None
@@ -135,6 +136,7 @@ def get_state(conn, cfg):
                 current = mode_id
             if modeprops.get("is-preferred"):
                 preferred = mode_id
+        current_modes[connector] = current
 
         forced = None
         if req is not None and connector == cfg["STREAM_CONNECTOR"]:
@@ -162,7 +164,7 @@ def get_state(conn, cfg):
         mons[connector] = forced or current or preferred or (ids[0] if ids else None)
 
     enabled = [m[0] for lm in logical for m in lm[5]]
-    return serial, mons, enabled
+    return serial, mons, enabled, current_modes
 
 
 def apply_single(conn, serial, connector, mode):
@@ -182,10 +184,11 @@ def switch(conn, cfg, want, other):
     """Enable `want` alone, falling back to `other` rather than blanking.
 
     Returns True if the layout was actually changed, False if this was a no-op
-    (already in the target state, or `want` is not connected so we kept `other`).
-    Callers use that to skip work that only makes sense after a real swap.
+    (already in the target state *and* already on the right mode, or `want` is
+    not connected so we kept `other`). Callers use that to skip work that only
+    makes sense after a real swap.
     """
-    serial, mons, enabled = get_state(conn, cfg)
+    serial, mons, enabled, current_modes = get_state(conn, cfg)
 
     target = want if want in mons else other
     if target not in mons:
@@ -196,7 +199,13 @@ def switch(conn, cfg, want, other):
         # report disconnected when powered off, so this is a normal state.
         sys.stderr.write("%s not connected; keeping %s enabled\n" % (want, target))
 
-    if enabled == [target]:
+    # Checking only `enabled == [target]` is not enough: the target can already
+    # be the sole enabled output but stuck on a stale mode from a previous
+    # client (e.g. it never got un-done between sessions), while `mons[target]`
+    # -- freshly recomputed above from *this* client's requested resolution --
+    # points at a different mode. Skip only when both the connector and its
+    # mode already match; otherwise re-apply so the new mode actually lands.
+    if enabled == [target] and current_modes.get(target) == mons[target]:
         return False  # already there
     apply_single(conn, serial, target, mons[target])
     return target == want
@@ -212,7 +221,7 @@ def cmd_ensure(conn, cfg):
     Deliberately only acts when *nothing* is enabled. It must never switch modes
     on its own, or it would yank the connector out from under a live stream.
     """
-    serial, mons, enabled = get_state(conn, cfg)
+    serial, mons, enabled, _current_modes = get_state(conn, cfg)
     if enabled:
         return
     for candidate in (cfg["STREAM_CONNECTOR"], cfg["DESKTOP_CONNECTOR"]):
@@ -224,7 +233,7 @@ def cmd_ensure(conn, cfg):
 
 
 def cmd_show(conn, cfg):
-    _serial, mons, enabled = get_state(conn, cfg)
+    _serial, mons, enabled, _current_modes = get_state(conn, cfg)
     if enabled == [cfg["STREAM_CONNECTOR"]]:
         mode = "stream"
     elif enabled == [cfg["DESKTOP_CONNECTOR"]]:

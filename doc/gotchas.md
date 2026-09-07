@@ -1,4 +1,4 @@
-# Four things that will bite you
+# Five things that will bite you
 
 Implementation notes for anyone hacking on this, porting it to another
 compositor, or debugging a layout that won't stick. Each of these cost real
@@ -38,3 +38,9 @@ The watcher then works perfectly by hand and **never runs after a boot** — dea
 ```bash
 journalctl --user -b | grep -i "ordering cycle"
 ```
+
+## 5. `do`/`undo` can skip re-matching the mode on an already-enabled connector
+
+The no-op check in `switch()` used to be just "is the target connector already the only one enabled" — right when nothing has changed, but wrong if that connector got left on a *stale mode* from a previous client. If `undo` couldn't reach the desktop connector (its link was down, say) it falls back to keeping the streaming connector enabled rather than blanking the session — correctly. But the next `do` for a *different* client then saw that connector already enabled and returned early, before ever reaching the resolution/refresh match against `SUNSHINE_CLIENT_WIDTH`/`HEIGHT`/`FPS` — so the new client inherited whatever mode the previous one left behind instead of its own.
+
+Fixed by having `get_state()` also return each connector's actually-active mode, so the no-op check compares mode as well as which connector is enabled — a mismatch there now re-applies even when the connector itself didn't need to change.
