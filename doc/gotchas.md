@@ -1,4 +1,4 @@
-# Five things that will bite you
+# Six things that will bite you
 
 Implementation notes for anyone hacking on this, porting it to another
 compositor, or debugging a layout that won't stick. Each of these cost real
@@ -44,3 +44,11 @@ journalctl --user -b | grep -i "ordering cycle"
 The no-op check in `switch()` used to be just "is the target connector already the only one enabled" — right when nothing has changed, but wrong if that connector got left on a *stale mode* from a previous client. If `undo` couldn't reach the desktop connector (its link was down, say) it falls back to keeping the streaming connector enabled rather than blanking the session — correctly. But the next `do` for a *different* client then saw that connector already enabled and returned early, before ever reaching the resolution/refresh match against `SUNSHINE_CLIENT_WIDTH`/`HEIGHT`/`FPS` — so the new client inherited whatever mode the previous one left behind instead of its own.
 
 Fixed by having `get_state()` also return each connector's actually-active mode, so the no-op check compares mode as well as which connector is enabled — a mismatch there now re-applies even when the connector itself didn't need to change.
+
+## 6. A watcher-triggered restart can race Sunshine's own port bind
+
+`sunshine-display-watch` restarts Sunshine when the layout genuinely changed and no app is running under it (see [When it restarts Sunshine](../README.md#when-it-restarts-sunshine)). `systemctl --user restart` normally guarantees the old process is dead before the new one starts, but that's not the same as the **socket** being releasable yet — the new instance can still lose the race for port 47984 (Sunshine's pairing/discovery HTTP port).
+
+When that happens, Sunshine doesn't fail to start — `systemctl status` and the unit's own state both look healthy. It logs one `Fatal: Couldn't start http server on ports [47984, 47984]: bind: Address already in use` line and then just... keeps running its main loop, capture and encoders included, with no pairing/discovery interface at all. Moonlight can't see it, can't connect to it, and there's nothing in `systemctl status` to say why — it looks identical to a network problem. `Restart=on-failure` in the vendor unit doesn't help either, since the process never exits.
+
+Fixed with a drop-in (`systemd/app-dev.lizardbyte.app.Sunshine.service.d/port-wait.conf`, installed by `install.sh`) that polls `ss` for up to 10 s before Sunshine starts, blocking until 47984 is actually free. It fails open — if the port's still stuck after 10 s it logs a warning and starts anyway, same as before the fix, just louder.

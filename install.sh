@@ -13,6 +13,10 @@ install -m 755 "$SRC/sunshine-display"       "$BIN/sunshine-display"
 install -m 755 "$SRC/sunshine-display-watch" "$BIN/sunshine-display-watch"
 install -m 644 "$SRC"/systemd/*.service "$SRC"/systemd/*.timer "$UNITS/"
 
+SUNSHINE_DROPIN="$UNITS/app-dev.lizardbyte.app.Sunshine.service.d"
+mkdir -p "$SUNSHINE_DROPIN"
+install -m 644 "$SRC/systemd/app-dev.lizardbyte.app.Sunshine.service.d/port-wait.conf" "$SUNSHINE_DROPIN/"
+
 if [ -f "$CONF/config" ]; then
     echo "keeping existing $CONF/config"
 else

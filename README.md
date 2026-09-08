@@ -53,6 +53,7 @@ systemctl --user enable sunshine-display-boot.service
 | `sunshine-display-watch.service` | handles Moonlight disconnects |
 | `sunshine-display-boot.service` | desk mode at session start (authoritative boot state) |
 | `sunshine-display-guard.timer` | every 30 s, enables an output if *none* are enabled |
+| `app-dev.lizardbyte.app.Sunshine.service.d/port-wait.conf` | drop-in: makes Sunshine wait for port 47984 to free up before (re)starting |
 
 ## Why this isn't just two `global_prep_cmd` lines
 
@@ -107,7 +108,7 @@ Tested on **exactly one machine**: CachyOS (Arch), GNOME Shell 50 on Wayland, AM
 
 It deliberately handles **two** named outputs, because that's what's been tested — it is not a general N-monitor layout manager. The findings above should generalise; the code makes no promises beyond that setup.
 
-If you're hacking on this, porting it, or debugging a layout that won't stick, [`doc/gotchas.md`](doc/gotchas.md) collects the four mutter and systemd traps that cost the most time here.
+If you're hacking on this, porting it, or debugging a layout that won't stick, [`doc/gotchas.md`](doc/gotchas.md) collects the mutter and systemd traps that cost the most time here.
 
 Issues and PRs welcome, especially reports from other GPUs and GNOME versions.
 
